@@ -29,4 +29,13 @@ async function download(der) {
 document.querySelector("#info").onclick = showRuntime
 document.querySelector("#der").onclick = () => download(true)
 document.querySelector("#pem").onclick = () => download(false)
+document.querySelector("#copy").onclick = async () => {
+  result.textContent = "正在复制…"
+  try {
+    await sdk.clipboard.writeText(SAMPLE_PEM)
+    result.textContent = "已复制 PEM。"
+  } catch (error) {
+    result.textContent = `${error.code}: ${error.message}`
+  }
+}
 showRuntime()

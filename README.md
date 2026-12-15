@@ -1,6 +1,6 @@
 # DPanel Plugin SDK
 
-一个 TypeScript 包，两个浏览器入口。面板通过 `@dpanel-dev/plugin-sdk/bridge` 加载插件，插件通过 `@dpanel-dev/plugin-sdk` 读取运行环境、发起文件下载。插件端不依赖 React、Vue 或 Wujie，也不需要额外的 SDK 服务。
+一个 TypeScript 包，两个浏览器入口。面板通过 `@dpanel-dev/plugin-sdk/bridge` 加载插件，插件通过 `@dpanel-dev/plugin-sdk` 读取运行环境、发起文件下载或复制文本。插件端不依赖 React、Vue 或 Wujie，也不需要额外的 SDK 服务。
 
 第一阶段支持受限 iframe、Wujie 和独立访问。真实面板和 Caddy Web 尚未接入。
 
@@ -17,13 +17,13 @@ npm ci
 npm run example
 ```
 
-打开终端输出的模拟面板地址，切换 iframe / Wujie，或选择独立访问。切换主题后点「读取环境」查看变化。可在面板 URL 后加 `?deny` 测试拒绝下载。示例只在本机回环地址监听，按 Ctrl+C 停止。
+打开终端输出的模拟面板地址，切换 iframe / Wujie，或选择独立访问。切换主题后点「读取环境」查看变化。点「复制 PEM」会覆盖剪贴板中的内容。可在面板 URL 后加 `?deny` 测试拒绝下载和复制。示例只在本机回环地址监听，按 Ctrl+C 停止。
 
 示例提供同一张隔离测试证书的 DER 和 PEM 两种下载格式。**请勿安装或信任该证书。** 点击后只提示已发起下载，不代表浏览器已保存文件。
 
 ## 接入
 
-面板为每个插件窗口创建一个 Bridge。默认不授予下载权限：
+面板为每个插件窗口创建一个 Bridge。下载和复制权限默认关闭，按需分别授予：
 
 ```ts
 import { createBridge } from "@dpanel-dev/plugin-sdk/bridge"
@@ -34,7 +34,7 @@ const bridge = createBridge({
   type: "iframe",
   url: "https://plugin.example/",
   runtime: { version: "demo", locale: "zh-CN", theme: "light" },
-  allow: ["file.download"]
+  allow: ["file.download", "clipboard.writeText"]
 })
 await bridge.mount()
 // 面板主题变化时
@@ -43,13 +43,22 @@ bridge.updateRuntime({ theme: "dark" })
 await bridge.destroy()
 ```
 
-插件在点击事件中使用同一套接口，独立访问时使用浏览器下载：
+插件在点击事件中使用同一套接口，独立访问时直接调用浏览器能力：
 
 ```ts
 import dpanel from "@dpanel-dev/plugin-sdk"
 
 const info = await dpanel.runtime.getInfo()
 console.log(info.environment, info.host?.theme)
+
+async function copy(text: string) {
+  try {
+    await dpanel.clipboard.writeText(text)
+    console.log("已复制")
+  } catch (error) {
+    console.error("复制失败", error)
+  }
+}
 
 async function download(data: Blob) {
   try {
@@ -67,7 +76,7 @@ async function download(data: Blob) {
 
 - `npm run build`：生成 ESM、类型声明和普通脚本，输出到 `dist/`。
 - `npm test`：构建并检查两个包入口的类型，使用本机 Chrome 和临时浏览器配置运行测试。可用 `CHROME_PATH` 指定 Chrome 可执行文件。测试需要允许回环监听和无头浏览器进程。
-- [面板示例](examples/bridge/panel.js)和[插件示例](examples/sdk/plugin.js)由[示例服务器](examples/server.mjs)注入插件 URL 与公开测试证书。测试核对真实下载的文件名与每个字节，不操作系统信任库。
+- [面板示例](examples/bridge/panel.js)和[插件示例](examples/sdk/plugin.js)由[示例服务器](examples/server.mjs)注入插件 URL 与公开测试证书。测试核对真实下载的文件名与每个字节，用模拟剪贴板验证复制，不操作系统信任库或系统剪贴板。
 
 ## 发布到 npm
 

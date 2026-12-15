@@ -1,7 +1,8 @@
-import { BrowserDownload, canDownload } from "../shared/download.js"
+import { browserCapabilityList, writeClipboardText } from "../shared/browser.js"
+import { BrowserDownload } from "../shared/download.js"
 import {
-  DPanelError, checkTimeout, downloadMethod, isRecord, readDownload, readRuntime,
-  type Capability, type DownloadOption, type DownloadResult, type HostPort, type RuntimeInfo
+  DPanelError, capabilityList, checkTimeout, downloadMethod, isRecord, readClipboardText, readDownload, readRuntime,
+  writeTextMethod, type DownloadOption, type DownloadResult, type HostPort, type RuntimeInfo
 } from "../shared/protocol.js"
 import { Connection } from "./connection.js"
 
@@ -41,11 +42,12 @@ export function createSDK({ timeoutMs = 5000, hostOrigin }: SDKOption = {}) {
     const { environment, bridge } = context()
     const client = { language: navigator.language }
     if (environment === "standalone") {
-      return { environment, client, capabilities: canDownload() ? [downloadMethod] : [] }
+      return { environment, client, capabilities: browserCapabilityList() }
     }
     const info = await connection.request({ method: "runtime.getInfo" }, bridge)
     if (!isRecord(info) || !Array.isArray(info.capabilities)) throw new DPanelError("PROTOCOL", "Invalid runtime info")
-    const capabilities: Capability[] = info.capabilities.includes(downloadMethod) ? [downloadMethod] : []
+    const { capabilities: hostCapabilityList } = info
+    const capabilities = capabilityList.filter(method => hostCapabilityList.includes(method))
     try {
       return { environment, client, host: readRuntime(info.host), capabilities }
     } catch (cause) {
@@ -58,6 +60,15 @@ export function createSDK({ timeoutMs = 5000, hostOrigin }: SDKOption = {}) {
       getInfo,
       async supports(method: string) {
         return (await getInfo()).capabilities.some(value => value === method)
+      }
+    },
+    clipboard: {
+      async writeText(text: string): Promise<void> {
+        const params = readClipboardText(text)
+        const { environment, bridge } = context()
+        if (environment === "standalone") return writeClipboardText(params)
+        const result = await connection.request({ method: writeTextMethod, params }, bridge)
+        if (result !== undefined) throw new DPanelError("PROTOCOL", "Invalid clipboard write result")
       }
     },
     file: {

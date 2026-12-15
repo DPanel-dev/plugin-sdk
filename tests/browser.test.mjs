@@ -32,13 +32,14 @@ after(async () => {
   example?.close()
 })
 
-async function open(t, url) {
+async function open(t, url, init) {
   const page = await browser.newPage({ acceptDownloads: true })
   t.after(() => page.close())
   page.setDefaultTimeout(5000)
   const errors = []
   page.on("pageerror", error => errors.push(error.stack))
   t.after(() => assert.deepEqual(errors, []))
+  if (init) await page.addInitScript(init)
   await page.goto(url)
   return page
 }
@@ -54,7 +55,7 @@ for (const type of ["iframe", "wujie", "standalone"]) {
     await plugin.getByText(`"environment": "${type}"`, { exact: false }).waitFor()
     const readInfo = async () => JSON.parse(await plugin.locator("#runtime").textContent())
     const info = await readInfo()
-    assert.deepEqual(info.capabilities, ["file.download"])
+    assert.deepEqual(info.capabilities, ["file.download", "clipboard.writeText"])
     assert.ok(info.client.language)
     if (embedded) {
       assert.deepEqual(info.host, { version: "demo", locale: "zh-CN", theme: "light" })
@@ -78,7 +79,59 @@ for (const type of ["iframe", "wujie", "standalone"]) {
       assert.equal(await page.locator("#container > *").count(), 0)
     }
   })
+
+  test(`${type}: copy waits for the top window's clipboard and preserves PEM text`, async t => {
+    const url = type === "standalone" ? example.plugin : `${example.panel}?type=${type}`
+    const page = await open(t, url, () => {
+      // Do not replace the user's system clipboard during tests.
+      Object.defineProperty(navigator, "clipboard", { value: window === window.top ? {
+        writeText(text) {
+          window.copyText = text
+          return new Promise(resolve => { window.finishCopy = resolve })
+        }
+      } : undefined })
+    })
+    const plugin = type === "iframe" ? page.frameLocator("#container iframe") : page
+    await plugin.getByText('"clipboard.writeText"', { exact: false }).waitFor()
+    await plugin.locator("#copy").click()
+    await page.waitForFunction(() => window.finishCopy !== undefined)
+    assert.equal(await page.evaluate(() => window.copyText), pem.toString())
+    assert.equal(await plugin.locator("#result").textContent(), "正在复制…")
+    await page.evaluate(() => window.finishCopy())
+    await plugin.getByText("已复制 PEM。").waitFor()
+  })
 }
+
+test("npm entry: clipboard support, text validation and browser errors", async t => {
+  const page = await open(t, "about:blank")
+  await page.addScriptTag({ content: sdkBundle })
+  const report = await page.evaluate(async () => {
+    const { default: sdk } = window.pluginPackage
+    const copy = text => sdk.clipboard.writeText(text).catch(e => e.code)
+    const clipboard = {}
+    Object.defineProperty(navigator, "clipboard", { value: clipboard })
+    const result = [await sdk.runtime.supports("clipboard.writeText"), await copy("test")]
+    clipboard.writeText = async () => { throw new DOMException("blocked", "NotAllowedError") }
+    result.push(await sdk.runtime.supports("clipboard.writeText"), await copy(123), await copy("test"))
+    clipboard.writeText = async () => { throw new Error("write failed") }
+    result.push(await copy("test"))
+    return result
+  })
+  assert.deepEqual(report, [false, "UNSUPPORTED", true, "INVALID_ARGUMENT", "DENIED", "FAILED"])
+})
+
+test("iframe: clipboard rejection is returned to the plugin without local fallback", async t => {
+  const page = await open(t, example.panel, () => {
+    Object.defineProperty(navigator, "clipboard", { value: {
+      async writeText() {
+        if (window === window.top) throw new DOMException("blocked", "NotAllowedError")
+      }
+    } })
+  })
+  const plugin = page.frameLocator("#container iframe")
+  await plugin.locator("#copy").click()
+  await plugin.getByText("DENIED:", { exact: false }).waitFor()
+})
 
 test("Wujie: closing during reload keeps the final closed state", async t => {
   const page = await open(t, `${example.panel}?type=wujie`)
@@ -92,12 +145,17 @@ test("Wujie: closing during reload keeps the final closed state", async t => {
 })
 
 for (const type of ["iframe", "wujie"]) {
-  test(`${type}: denied downloads neither fall back nor report success`, async t => {
-    const page = await open(t, `${example.panel}?type=${type}&deny`)
+  test(`${type}: denied operations neither fall back nor report success`, async t => {
+    const page = await open(t, `${example.panel}?type=${type}&deny`, () => {
+      Object.defineProperty(navigator, "clipboard", { value: { async writeText() {} } })
+    })
     const plugin = type === "iframe" ? page.frameLocator("#container iframe") : page
     const files = []
     page.on("download", file => files.push(file))
     await plugin.getByText('"capabilities": []', { exact: false }).waitFor()
+    await plugin.locator("#copy").click()
+    await plugin.getByText("DENIED:", { exact: false }).waitFor()
+    await plugin.locator("#result").evaluate(node => { node.textContent = "" })
     await plugin.locator("#der").click()
     await plugin.getByText("DENIED:", { exact: false }).waitFor()
     assert.equal(files.length, 0)
@@ -143,6 +201,50 @@ test("npm entry: standalone capability detection, validation and download", asyn
   assert.deepEqual(result, [true, false, "INVALID_ARGUMENT", { status: "initiated" }])
 })
 
+test("Bridge: copy-only grant validates raw requests and isolates pending writes across reload", async t => {
+  const page = await open(t, "about:blank")
+  await page.addScriptTag({ content: bridgeBundle })
+  await page.addScriptTag({ content: sdkBundle })
+  const report = await page.evaluate(async url => {
+    let port, finishCopy, startCopy
+    const copyStart = new Promise(resolve => { startCopy = resolve })
+    Object.defineProperty(navigator, "clipboard", { value: {
+      writeText(text) {
+        startCopy(text)
+        return new Promise(resolve => { finishCopy = resolve })
+      }
+    } })
+    const bridge = window.panelPackage.createBridge({
+      type: "wujie", name: "copy", container: document.body, url, allow: ["clipboard.writeText"],
+      runtime: { version: "demo", theme: "light", locale: "zh" },
+      wujie: {
+        async startApp({ props }) { window.$wujie = { props }; port = props.dpanel.port },
+        async destroyApp() {}
+      }
+    })
+    const call = (method, params) => new Promise(resolve => {
+      port.onmessage = e => resolve(e.data)
+      port.postMessage({ version: 1, id: 1, method, params })
+    })
+    await bridge.mount()
+    const invalid = await call("clipboard.writeText", 123)
+    const denyDownload = await call("file.download", { filename: "test", data: new Blob() })
+    const sdk = window.pluginPackage.createSDK({ timeoutMs: 500 })
+    const pending = sdk.clipboard.writeText("  测试\n").catch(error => error.code)
+    const text = await Promise.race([copyStart, pending])
+    await bridge.reload()
+    finishCopy()
+    const info = await call("runtime.getInfo")
+    await bridge.destroy()
+    return { invalid: invalid.error.code, deny: denyDownload.error.code, text, outcome: await pending, info }
+  }, example.plugin)
+  assert.equal(report.invalid, "INVALID_ARGUMENT")
+  assert.equal(report.deny, "DENIED")
+  assert.equal(report.text, "  测试\n")
+  assert.ok(["CLOSED", "TIMEOUT"].includes(report.outcome))
+  assert.deepEqual(report.info.result.capabilities, ["clipboard.writeText"])
+})
+
 test("Wujie: old ports, malformed requests and concurrent window lifecycle", async t => {
   const page = await open(t, "about:blank")
   await page.addScriptTag({ content: bridgeBundle })
@@ -168,6 +270,7 @@ test("Wujie: old ports, malformed requests and concurrent window lifecycle", asy
       port.postMessage({ version: 1, id: 1, ...data })
     })
     const invalid = await call(first, { method: "file.download", params: { filename: "bad", data: 123 } })
+    const denyCopy = await call(first, { method: "clipboard.writeText", params: "test" })
     const wrongVersion = await call(first, { method: "runtime.getInfo", version: 2 })
     const unknown = await call(first, { method: "unknown" })
     await bridge.reload()
@@ -181,11 +284,11 @@ test("Wujie: old ports, malformed requests and concurrent window lifecycle", asy
       await next.destroy()
     }
     return {
-      errors: [invalid.error.code, wrongVersion.error.code, unknown.error.code, closed],
+      errors: [invalid.error.code, denyCopy.error.code, wrongVersion.error.code, unknown.error.code, closed],
       current, names, destroyList, remaining: document.querySelectorAll("div").length
     }
   }, example.plugin)
-  assert.deepEqual(report.errors, ["INVALID_ARGUMENT", "PROTOCOL", "UNSUPPORTED", "CLOSED"])
+  assert.deepEqual(report.errors, ["INVALID_ARGUMENT", "DENIED", "PROTOCOL", "UNSUPPORTED", "CLOSED"])
   assert.deepEqual(report.current.result.host, { version: "demo", theme: "light", locale: "zh" })
   assert.equal(new Set(report.names).size, 5)
   assert.deepEqual(report.destroyList, report.names)

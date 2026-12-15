@@ -12,7 +12,7 @@ document.querySelector("#standalone").href = url
 const bridge = createBridge({
   container, name: "certificate-demo", type, url, runtime,
   wujie: { startApp, destroyApp },
-  allow: query.has("deny") ? [] : ["file.download"]
+  allow: query.has("deny") ? [] : ["file.download", "clipboard.writeText"]
 })
 
 let currentAction

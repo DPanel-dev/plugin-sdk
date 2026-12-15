@@ -1,7 +1,9 @@
 export const channel = "dpanel.plugin"
 export const version = 1
 export const downloadMethod = "file.download"
-export type Capability = typeof downloadMethod
+export const writeTextMethod = "clipboard.writeText"
+export const capabilityList = [downloadMethod, writeTextMethod] as const
+export type Capability = typeof capabilityList[number]
 export type Environment = "iframe" | "wujie" | "standalone"
 
 export interface HostRuntime {
@@ -32,9 +34,12 @@ export interface HostPort {
   port: MessagePort
 }
 
-export type Request = { method: "runtime.getInfo" } | { method: Capability; params: DownloadOption }
+export type Request =
+  | { method: "runtime.getInfo" }
+  | { method: typeof downloadMethod; params: DownloadOption }
+  | { method: typeof writeTextMethod; params: string }
 export type HostInfo = { host: HostRuntime; capabilities: Capability[] }
-export type Result = HostInfo | DownloadResult
+export type Result = HostInfo | DownloadResult | void
 
 const errorCodeList = ["INVALID_ARGUMENT", "UNSUPPORTED", "DENIED", "TIMEOUT", "CLOSED", "PROTOCOL", "FAILED"] as const
 export type ErrorCode = typeof errorCodeList[number]
@@ -68,6 +73,11 @@ export function readRuntime(value: unknown): HostRuntime {
   }
   const { version, locale, theme, serverVersion } = value
   return serverVersion === undefined ? { version, locale, theme } : { version, locale, theme, serverVersion }
+}
+
+export function readClipboardText(value: unknown): string {
+  if (typeof value !== "string") throw new DPanelError("INVALID_ARGUMENT", "Expected clipboard text")
+  return value
 }
 
 export function readDownload(value: unknown): DownloadOption {

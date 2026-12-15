@@ -1,5 +1,5 @@
 import {
-  DPanelError, checkTimeout, downloadMethod, readRuntime, type Capability, type HostRuntime
+  DPanelError, checkTimeout, readRuntime, type Capability, type HostRuntime
 } from "../shared/protocol.js"
 import { mountIframe } from "./adapter/iframe.js"
 import { mountWujie, type Wujie } from "./adapter/wujie.js"
@@ -30,7 +30,7 @@ export function createBridge(option: BridgeOption) {
   if (option.type !== "iframe" && (option.type !== "wujie" || !option.wujie)) {
     throw new DPanelError("UNSUPPORTED", "Missing plugin adapter")
   }
-  const allowDownload = Array.isArray(option.allow) && option.allow.includes(downloadMethod)
+  const allow = new Set<Capability>(Array.isArray(option.allow) ? option.allow : [])
   let runtime = readRuntime(option.runtime)
   let current: ReturnType<typeof start> | undefined
   let closed = false
@@ -38,7 +38,7 @@ export function createBridge(option: BridgeOption) {
   function start() {
     const controller = new AbortController()
     const { signal } = controller
-    const { connect, disconnect } = createConnection(() => runtime, allowDownload)
+    const { connect, disconnect } = createConnection(() => runtime, allow)
     let wujie: ReturnType<typeof mountWujie> | undefined
     let cleanup: Promise<void> | undefined
 
