@@ -71,6 +71,7 @@ for (const type of ["iframe", "wujie", "standalone"]) {
     }
     if (embedded) {
       await page.click("#reload")
+      await page.getByText("已加载", { exact: true }).waitFor()
       await plugin.getByText('"theme": "dark"', { exact: false }).waitFor()
       await page.click("#destroy")
       await page.getByText("已关闭").waitFor()
@@ -78,6 +79,17 @@ for (const type of ["iframe", "wujie", "standalone"]) {
     }
   })
 }
+
+test("Wujie: closing during reload keeps the final closed state", async t => {
+  const page = await open(t, `${example.panel}?type=wujie`)
+  await page.getByText("已加载", { exact: true }).waitFor()
+  await page.evaluate(() => Promise.all([
+    document.querySelector("#reload").onclick(),
+    document.querySelector("#destroy").onclick()
+  ]))
+  assert.equal(await page.locator("#state").textContent(), "已关闭")
+  assert.equal(await page.locator("#container > *").count(), 0)
+})
 
 for (const type of ["iframe", "wujie"]) {
   test(`${type}: denied downloads neither fall back nor report success`, async t => {

@@ -15,13 +15,20 @@ const bridge = createBridge({
   allow: query.has("deny") ? [] : ["file.download"]
 })
 
+let currentAction
 async function run(action) {
+  const task = action()
+  currentAction = task
+  state.textContent = action === bridge.destroy ? "关闭中" : "加载中"
+  let message
   try {
-    await action()
-    state.textContent = action === bridge.destroy ? "已关闭" : "已加载"
+    await task
+    message = action === bridge.destroy ? "已关闭" : "已加载"
   } catch (error) {
-    state.textContent = `${error.code}: ${error.message}`
+    message = `${error.code}: ${error.message}`
   }
+  // A cancelled reload can finish after the window has already closed.
+  if (currentAction === task) state.textContent = message
 }
 
 document.querySelector("#theme").onclick = () => {
