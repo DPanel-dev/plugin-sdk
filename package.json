@@ -1,0 +1,7 @@
+{
+  "name": "@dpanel/plugin-sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "DPanel plugin runtime, host bridge and plugin SDK",
+  "type": "module"
+}
