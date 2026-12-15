@@ -71,13 +71,15 @@ async function download(data: Blob) {
 
 ## 发布到 npm
 
-[发布工作流](.github/workflows/publish.yml)只在推送 `v主版本.次版本.补丁版本` 标签时触发，普通分支推送不发布。先同步更新 `package.json` 和 `package-lock.json` 的版本，提交并推送该提交，再为同一提交打标签。例如首版：
+[发布工作流](.github/workflows/publish.yml)在推送 `v*` 标签时自动触发，普通分支推送不发布。先同步更新 `package.json` 和 `package-lock.json` 的版本，提交并推送该提交，再为同一提交打标签。例如首版：
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-标签必须对应 `package.json` 的版本。Actions 使用 Node.js 24 运行测试，再将同一份测试过的归档公开发布；发布任务不运行依赖安装或包脚本。
+仅接受与 `package.json` 版本一致的 `v主版本.次版本.补丁版本` 标签。若自动触发未生效，先确认没有进行中的发布且该版本尚未发布，再用 `gh workflow run publish.yml --ref v0.1.0` 指定对应的标签手动重试。不能从分支发布。
+
+Actions 使用 Node.js 24 运行测试，再将同一份测试过的归档公开发布；发布任务不运行依赖安装或包脚本。
 
 仅 `v0.1.0` 的发布步骤可使用 Actions Secret `NPM_TOKEN`。首版发布后，在 npm 包的 Trusted Publisher 设置中选择 GitHub Actions，填写 `DPanel-dev` / `plugin-sdk` / `publish.yml`，不填 Environment，允许 `npm publish`。后续版本仅使用 OIDC，未配置时发布会失败。验证 OIDC 生效后可撤销此仓库对首发 Token 的访问。
