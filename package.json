@@ -1,7 +1,27 @@
 {
-  "name": "@dpanel/plugin-sdk",
-  "version": "0.0.0",
-  "private": true,
+  "name": "@dpanel-dev/plugin-sdk",
+  "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DPanel-dev/plugin-sdk.git"
+  },
   "description": "DPanel plugin runtime, host bridge and plugin SDK",
-  "type": "module"
+  "type": "module",
+  "files": ["dist", "docs/*.md"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./bridge": { "types": "./dist/bridge/index.d.ts", "import": "./dist/bridge/index.js" },
+    "./dpanel.js": "./dist/dpanel.js"
+  },
+  "scripts": {
+    "build": "tsc && esbuild src/browser.ts --bundle --format=iife --target=es2022 --outfile=dist/dpanel.js",
+    "test": "npm run build && tsc --noEmit --strict --module ESNext --moduleResolution bundler --target ES2022 tests/entry.ts && node --test tests/*.test.mjs",
+    "example": "npm run build && node examples/server.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.56.1",
+    "typescript": "5.9.3",
+    "wujie": "2.1.1"
+  }
 }

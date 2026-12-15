@@ -1,1 +1,107 @@
-export {};
+import {
+  DPanelError, checkTimeout, downloadMethod, readRuntime, type Capability, type HostRuntime
+} from "../shared/protocol.js"
+import { mountIframe } from "./adapter/iframe.js"
+import { mountWujie, type Wujie } from "./adapter/wujie.js"
+import { createConnection } from "./connection.js"
+
+export { DPanelError }
+export type { Capability, HostRuntime, Wujie }
+
+export type BridgeOption = {
+  container: HTMLElement
+  name: string
+  url: string
+  runtime: HostRuntime
+  allow?: readonly Capability[]
+  timeoutMs?: number
+} & ({ type: "iframe" } | { type: "wujie"; wujie: Wujie })
+
+export function createBridge(option: BridgeOption) {
+  const { container, name, timeoutMs = 15000 } = option
+  checkTimeout(timeoutMs)
+  if (!name?.trim() || !option.url?.trim() || !URL.canParse(option.url, document.baseURI)) {
+    throw new DPanelError("INVALID_ARGUMENT", "Invalid plugin name or URL")
+  }
+  const url = new URL(option.url, document.baseURI)
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new DPanelError("INVALID_ARGUMENT", "Expected HTTP(S) plugin URL without credentials")
+  }
+  if (option.type !== "iframe" && (option.type !== "wujie" || !option.wujie)) {
+    throw new DPanelError("UNSUPPORTED", "Missing plugin adapter")
+  }
+  const allowDownload = Array.isArray(option.allow) && option.allow.includes(downloadMethod)
+  let runtime = readRuntime(option.runtime)
+  let current: ReturnType<typeof start> | undefined
+  let closed = false
+
+  function start() {
+    const controller = new AbortController()
+    const { signal } = controller
+    const { connect, disconnect } = createConnection(() => runtime, allowDownload)
+    let wujie: ReturnType<typeof mountWujie> | undefined
+    let cleanup: Promise<void> | undefined
+
+    function stop(reason: unknown) {
+      if (!cleanup) {
+        controller.abort(reason)
+        disconnect()
+        cleanup = wujie?.destroy() ?? Promise.resolve()
+      }
+      return cleanup
+    }
+
+    const abort = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+    })
+    const timer = window.setTimeout(() => controller.abort(new DPanelError("TIMEOUT", "Plugin load timed out")), timeoutMs)
+    const mount = Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      if (option.type === "iframe") return mountIframe(container, name, url, signal, connect, disconnect)
+      wujie = mountWujie(option.wujie, container, name, url, signal, connect())
+      return wujie.load
+    })
+    const load = Promise.race([mount, abort]).catch(async cause => {
+      try {
+        await stop(cause)
+      } finally {
+        if (current?.load === load) current = undefined
+      }
+      if (cause instanceof DPanelError) throw cause
+      throw new DPanelError("FAILED", "Plugin load failed", { cause })
+    }).finally(() => clearTimeout(timer))
+    return { load, stop }
+  }
+
+  function mount(): Promise<void> {
+    if (closed) return Promise.reject(new DPanelError("CLOSED", "Bridge destroyed"))
+    current ??= start()
+    return current.load
+  }
+
+  async function stop() {
+    const session = current
+    if (!session) return
+    try {
+      await session.stop(new DPanelError("CLOSED", "Plugin window closed"))
+    } finally {
+      if (current === session) current = undefined
+    }
+  }
+
+  return {
+    mount,
+    updateRuntime(patch: Partial<HostRuntime>) {
+      if (closed) throw new DPanelError("CLOSED", "Bridge destroyed")
+      runtime = readRuntime({ ...runtime, ...patch })
+    },
+    async reload() {
+      await stop()
+      await mount()
+    },
+    async destroy() {
+      closed = true
+      await stop()
+    }
+  }
+}

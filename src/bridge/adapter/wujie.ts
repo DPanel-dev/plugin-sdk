@@ -1,0 +1,43 @@
+import { DPanelError, version, type HostPort } from "../../shared/protocol.js"
+
+// The panel supplies its existing Wujie instance; neither entry imports Wujie.
+export interface Wujie {
+  startApp(option: {
+    name: string
+    url: string
+    el: HTMLElement
+    props: { dpanel: HostPort }
+    fetch: (input: RequestInfo, init?: RequestInit) => Promise<Response>
+    loadError: (url: string, cause: Error) => void
+  }): Promise<unknown>
+  destroyApp(name: string): Promise<void>
+}
+
+export function mountWujie(wujie: Wujie, container: HTMLElement, name: string, url: URL,
+  signal: AbortSignal, port: MessagePort) {
+  const el = document.createElement("div")
+  el.style.height = "100%"
+  container.append(el)
+  const id = `dpanel-plugin-${name}-${crypto.getRandomValues(new Uint32Array(4)).join("-")}`
+  const load = new Promise<void>((resolve, reject) => {
+    wujie.startApp({
+      name: id, url: url.href, el, props: { dpanel: { version, port } },
+      fetch: (input, init) => fetch(input, { ...init, signal, credentials: "omit", referrerPolicy: "no-referrer" }),
+      loadError: (_, cause) => reject(new DPanelError("FAILED", "Wujie resource load failed", { cause }))
+    }).then(() => resolve(), reject)
+  })
+  return {
+    load,
+    async destroy() {
+      // Wujie registers the unique id before loading resources. A stalled load must not block close.
+      port.close()
+      try {
+        await wujie.destroyApp(id)
+      } catch (cause) {
+        throw new DPanelError("FAILED", "Wujie cleanup failed", { cause })
+      } finally {
+        el.remove()
+      }
+    }
+  }
+}
