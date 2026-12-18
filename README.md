@@ -2,7 +2,7 @@
 
 一个 TypeScript 包，两个浏览器入口。面板通过 `@dpanel-dev/plugin-sdk/bridge` 加载插件，插件通过 `@dpanel-dev/plugin-sdk` 读取运行环境、发起文件下载或复制文本。插件端不依赖 React、Vue 或 Wujie，也不需要额外的 SDK 服务。
 
-第一阶段支持受限 iframe、Wujie 和独立访问。真实面板和 Caddy Web 尚未接入。
+支持受限 iframe、Wujie 和独立访问。
 
 ```sh
 npm install @dpanel-dev/plugin-sdk
@@ -42,6 +42,8 @@ bridge.updateRuntime({ theme: "dark" })
 // 窗口关闭时
 await bridge.destroy()
 ```
+
+Wujie 宿主可通过 [`wujie.option`](docs/api.md) 传入原生 `fetch` 配置。例如 `option: { credentials: "same-origin" }` 允许同源请求携带 Cookie，默认仍为 `"omit"`。
 
 插件在点击事件中使用同一套接口，独立访问时直接调用浏览器能力：
 

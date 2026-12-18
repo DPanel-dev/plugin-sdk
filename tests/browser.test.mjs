@@ -133,6 +133,76 @@ test("iframe: clipboard rejection is returned to the plugin without local fallba
   await plugin.getByText("DENIED:", { exact: false }).waitFor()
 })
 
+test("Wujie: same-origin sends an existing cookie for HTML, JS and CSS", async t => {
+  const page = await open(t, "about:blank")
+  const entry = `${example.panel}proxy/demo/`
+  await page.context().addCookies([{ name: "demo", value: "session", url: entry, httpOnly: true }])
+  const requestMap = new Map()
+  await page.route(example.panel, route => route.fulfill({ contentType: "text/html", body: '<div id="app"></div>' }))
+  await page.route(`${entry}**`, async route => {
+    const path = route.request().url().slice(entry.length)
+    requestMap.set(path, await route.request().allHeaders())
+    if (!path) return route.fulfill({
+      contentType: "text/html",
+      body: '<html><head><link rel="stylesheet" href="./style.css"></head><body><script src="./main.js"></script></body></html>'
+    })
+    return path === "main.js"
+      ? route.fulfill({ contentType: "text/javascript", body: 'document.body.append("demo ready")' })
+      : route.fulfill({ contentType: "text/css", body: "body { color: blue }" })
+  })
+  await page.goto(example.panel)
+  const wujie = await build({ entryPoints: ["wujie"], bundle: true, globalName: "wujiePackage", write: false })
+  await page.addScriptTag({ content: wujie.outputFiles[0].text })
+  await page.addScriptTag({ content: bridgeBundle })
+  await page.evaluate(async entry => {
+    const { startApp, destroyApp } = window.wujiePackage
+    window.bridge = window.panelPackage.createBridge({
+      type: "wujie", name: "demo", url: entry, container: document.querySelector("#app"),
+      wujie: { startApp, destroyApp, option: { credentials: "same-origin", headers: { "X-Demo": "test" } } },
+      runtime: { version: "demo", locale: "en", theme: "light" }
+    })
+    await window.bridge.mount()
+  }, entry)
+  await page.getByText("demo ready").waitFor()
+  await page.evaluate(() => window.bridge.destroy())
+  for (const file of ["", "main.js", "style.css"]) {
+    assert.equal(requestMap.get(file).cookie, "demo=session")
+    assert.equal(requestMap.get(file)["x-demo"], "test")
+    assert.equal(requestMap.get(file).referer, undefined)
+  }
+})
+
+test("Wujie: omit by default and no cross-origin cookies with same-origin", async t => {
+  const page = await open(t, example.plugin)
+  await page.addScriptTag({ content: bridgeBundle })
+  await page.context().addCookies([{ name: "demo", value: "session", url: example.plugin }])
+  const requestList = []
+  await page.route("**/check", async route => {
+    requestList.push(await route.request().allHeaders())
+    await route.fulfill({ headers: { "Access-Control-Allow-Origin": "*" }, body: "ok" })
+  })
+  await page.evaluate(async panel => {
+    for (const option of [undefined, { credentials: "omit" }, { credentials: "same-origin" }]) {
+      const bridge = window.panelPackage.createBridge({
+        type: "wujie", name: "test", url: "/check", container: document.body,
+        runtime: { version: "demo", locale: "en", theme: "light" },
+        wujie: {
+          option,
+          async startApp({ fetch }) {
+            await fetch("/check", { credentials: "include" })
+            await fetch(`${panel}check`, { credentials: "include" })
+          },
+          async destroyApp() {}
+        }
+      })
+      await bridge.mount()
+      await bridge.destroy()
+    }
+  }, example.panel)
+  assert.deepEqual(requestList.map(header => header.cookie), [undefined, undefined, undefined, undefined, "demo=session", undefined])
+  for (const header of requestList) assert.equal(header.referer, undefined)
+})
+
 test("Wujie: closing during reload keeps the final closed state", async t => {
   const page = await open(t, `${example.panel}?type=wujie`)
   await page.getByText("已加载", { exact: true }).waitFor()
@@ -328,12 +398,18 @@ test("stalled Wujie mount: timeout, retry and close release each instance", asyn
   const page = await open(t, "about:blank")
   await page.addScriptTag({ content: bridgeBundle })
   const report = await page.evaluate(async url => {
-    const names = [], destroyList = []
+    const names = [], destroyList = [], signalList = []
+    window.fetch = (input, init) => new Promise((_, reject) => {
+      const { signal } = new Request(input, init)
+      signalList.push(signal)
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+    })
     const bridge = window.panelPackage.createBridge({
       type: "wujie", name: "test", container: document.body, url, timeoutMs: 80,
       runtime: { version: "demo", locale: "en", theme: "light" },
       wujie: {
-        startApp({ name }) { names.push(name); return new Promise(() => {}) },
+        option: { signal: new AbortController().signal },
+        startApp({ name, fetch }) { names.push(name); return fetch(url) },
         async destroyApp(name) { destroyList.push(name) }
       }
     })
@@ -341,10 +417,14 @@ test("stalled Wujie mount: timeout, retry and close release each instance", asyn
     const pending = bridge.mount().catch(e => e.code)
     await Promise.resolve()
     await bridge.destroy()
-    return { timeout, pending: await pending, names, destroyList, remaining: document.querySelectorAll("div").length }
+    return {
+      timeout, pending: await pending, names, destroyList, remaining: document.querySelectorAll("div").length,
+      abortCodeList: signalList.map(signal => signal.reason?.code)
+    }
   }, example.plugin)
   assert.equal(report.timeout, "TIMEOUT")
   assert.equal(report.pending, "CLOSED")
+  assert.deepEqual(report.abortCodeList, ["TIMEOUT", "CLOSED"])
   assert.equal(report.names.length, 2)
   assert.deepEqual(report.names, report.destroyList)
   assert.equal(report.remaining, 0)

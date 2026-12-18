@@ -2,6 +2,7 @@ import { DPanelError, version, type HostPort } from "../../shared/protocol.js"
 
 // The panel supplies its existing Wujie instance; neither entry imports Wujie.
 export interface Wujie {
+  option?: RequestInit
   startApp(option: {
     name: string
     url: string
@@ -15,6 +16,7 @@ export interface Wujie {
 
 export function mountWujie(wujie: Wujie, container: HTMLElement, name: string, url: URL,
   signal: AbortSignal, port: MessagePort) {
+  const { credentials = "omit", referrerPolicy = "no-referrer", ...option } = wujie.option ?? {}
   const el = document.createElement("div")
   el.style.height = "100%"
   container.append(el)
@@ -22,7 +24,7 @@ export function mountWujie(wujie: Wujie, container: HTMLElement, name: string, u
   const load = new Promise<void>((resolve, reject) => {
     wujie.startApp({
       name: id, url: url.href, el, props: { dpanel: { version, port } },
-      fetch: (input, init) => fetch(input, { ...init, signal, credentials: "omit", referrerPolicy: "no-referrer" }),
+      fetch: (input, init) => fetch(input, { ...init, ...option, credentials, referrerPolicy, signal }),
       loadError: (_, cause) => reject(new DPanelError("FAILED", "Wujie resource load failed", { cause }))
     }).then(() => resolve(), reject)
   })
