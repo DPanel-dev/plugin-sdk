@@ -1,4 +1,4 @@
-import { DPanelError, channel, isErrorCode, isRecord, version, type HostPort, type Request } from "../shared/protocol.js"
+import { DPanelError, channel, isErrorCode, isRecord, isServiceMethod, version, type HostPort, type Request } from "../shared/protocol.js"
 
 type Pending = {
   request: Request
@@ -58,7 +58,12 @@ export class Connection {
     try {
       port.postMessage({ id, version, ...request })
     } catch (cause) {
-      this.take(id)?.reject(new DPanelError("FAILED", "Could not send request", { cause }))
+      const item = this.take(id)
+      if (isServiceMethod(request.method) && cause instanceof DOMException && cause.name === "DataCloneError") {
+        item?.reject(new DPanelError("INVALID_ARGUMENT", "Service arguments cannot be cloned", { cause }))
+      } else {
+        item?.reject(new DPanelError("FAILED", "Could not send request", { cause }))
+      }
     }
   }
 
@@ -71,13 +76,13 @@ export class Connection {
     return item
   }
 
-  request(request: Request, wujie?: HostPort): Promise<unknown> {
+  request(request: Request, wujie?: HostPort, timeoutMs = this.timeoutMs): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const id = ++this.sequence
       const timer = window.setTimeout(() => {
         this.take(id)?.reject(new DPanelError("TIMEOUT", "Host did not respond"))
         if (!this.pending.size && !this.port) this.close()
-      }, this.timeoutMs)
+      }, timeoutMs)
       this.pending.set(id, { request, timer, resolve, reject })
       if (this.port) return this.send(this.port, id, request)
       if (wujie) return this.attach(wujie.version, wujie.port)

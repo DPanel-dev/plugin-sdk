@@ -34,10 +34,47 @@ jobs:
             exit 1
           fi
       - run: npm ci
+      - name: Select public PluginService declaration
+        env:
+          APP_SHA: ${{ vars.PLUGIN_SERVICE_REF }}
+          APP_TOKEN: ${{ secrets.APP_CONTENTS_TOKEN }}
+        run: |
+          if [[ -z "$APP_SHA" ]]; then
+            echo 'PluginService: SDK default (no app commit configured)' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ ! "$APP_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Set PLUGIN_SERVICE_REF to the full dpanel-app commit SHA'
+            exit 1
+          fi
+          auth=()
+          if [[ -n "$APP_TOKEN" ]]; then auth=(-H "Authorization: Bearer $APP_TOKEN"); fi
+          repo=https://api.github.com/repos/donknap/dpanel-app
+          status=$(curl --silent --show-error --max-time 30 "${auth[@]}" \
+            -H 'Accept: application/vnd.github.raw+json' \
+            "$repo/contents/types/plugin-service.d.ts?ref=$APP_SHA" \
+            -o "$RUNNER_TEMP/plugin-service.d.ts" -w '%{http_code}')
+          if [[ "$status" == 404 ]]; then
+            # A private repository or unknown commit can also return 404.
+            commit_status=$(curl --silent --show-error --max-time 30 "${auth[@]}" \
+              "$repo/git/commits/$APP_SHA" -o /dev/null -w '%{http_code}')
+            if [[ "$commit_status" != 200 ]]; then
+              echo "::error::Cannot verify app commit (HTTP $commit_status)"
+              exit 1
+            fi
+            echo "PluginService: SDK default (declaration absent at $APP_SHA)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ "$status" != 200 ]]; then
+            echo "::error::Cannot download PluginService declaration (HTTP $status)"
+            exit 1
+          fi
+          echo "PLUGIN_SERVICE_TYPES=$RUNNER_TEMP/plugin-service.d.ts" >> "$GITHUB_ENV"
+          echo "PluginService: donknap/dpanel-app@$APP_SHA" >> "$GITHUB_STEP_SUMMARY"
       - run: npm test
       - name: Pack tested build
         run: |
-          archive=$(npm pack --ignore-scripts --silent)
+          archive=$(npm pack --silent)
           mv "$archive" plugin-sdk.tgz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

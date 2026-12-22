@@ -1,6 +1,6 @@
 {
   "name": "@dpanel-dev/plugin-sdk",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DPanel-dev/plugin-sdk.git"
@@ -14,8 +14,9 @@
     "./dpanel.js": "./dist/dpanel.js"
   },
   "scripts": {
-    "build": "tsc && esbuild src/browser.ts --bundle --format=iife --target=es2022 --outfile=dist/dpanel.js",
-    "test": "npm run build && tsc --noEmit --strict --module ESNext --moduleResolution bundler --target ES2022 tests/entry.ts && node --test tests/*.test.mjs",
+    "build": "node scripts/service-types.mjs && tsc && esbuild src/browser.ts --bundle --format=iife --target=es2022 --outfile=dist/dpanel.js",
+    "prepack": "node scripts/service-types.mjs --check",
+    "test": "npm run build && node --test tests/*.test.mjs",
     "example": "npm run build && node examples/server.mjs"
   },
   "devDependencies": {

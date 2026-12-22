@@ -27,6 +27,18 @@ async function download(der) {
 }
 
 document.querySelector("#info").onclick = showRuntime
+document.querySelector("#container-list").onclick = async () => {
+  try {
+    if (!await sdk.runtime.supports("service.v1.getContainerList")) {
+      result.textContent = "当前环境未提供容器查询。"
+      return
+    }
+    const { list } = await sdk.service.v1.getContainerList({ image: "nginx" })
+    result.textContent = JSON.stringify(list)
+  } catch (error) {
+    result.textContent = `${error.code}: ${error.message}`
+  }
+}
 document.querySelector("#der").onclick = () => download(true)
 document.querySelector("#pem").onclick = () => download(false)
 document.querySelector("#copy").onclick = async () => {

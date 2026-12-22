@@ -3,7 +3,14 @@ export const version = 1
 export const downloadMethod = "file.download"
 export const writeTextMethod = "clipboard.writeText"
 export const capabilityList = [downloadMethod, writeTextMethod] as const
-export type Capability = typeof capabilityList[number]
+export type BrowserCapability = typeof capabilityList[number]
+export type ServiceMethod = `service.v${number}.${string}`
+export type Capability = BrowserCapability | ServiceMethod
+export interface ServiceNotice {
+  status: "deprecated" | "removed"
+  reason: string
+  replacement: ServiceMethod
+}
 export type Environment = "iframe" | "wujie" | "standalone"
 
 export interface HostRuntime {
@@ -18,6 +25,7 @@ export interface RuntimeInfo {
   client: { language: string }
   host?: HostRuntime
   capabilities: Capability[]
+  serviceNotice?: Partial<Record<ServiceMethod, ServiceNotice>>
 }
 
 export interface DownloadOption {
@@ -38,10 +46,9 @@ export type Request =
   | { method: "runtime.getInfo" }
   | { method: typeof downloadMethod; params: DownloadOption }
   | { method: typeof writeTextMethod; params: string }
-export type HostInfo = { host: HostRuntime; capabilities: Capability[] }
-export type Result = HostInfo | DownloadResult | void
+  | { method: ServiceMethod; params: unknown[] }
 
-const errorCodeList = ["INVALID_ARGUMENT", "UNSUPPORTED", "DENIED", "TIMEOUT", "CLOSED", "PROTOCOL", "FAILED"] as const
+const errorCodeList = ["INVALID_ARGUMENT", "UNSUPPORTED", "DENIED", "TIMEOUT", "CLOSED", "PROTOCOL", "FAILED", "REMOVED"] as const
 export type ErrorCode = typeof errorCodeList[number]
 
 export class DPanelError extends Error {
@@ -53,6 +60,21 @@ export class DPanelError extends Error {
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export function isServiceMethod(value: unknown): value is ServiceMethod {
+  if (typeof value !== "string") return false
+  const match = /^service\.v[1-9]\d*\.([A-Za-z_$][\w$]*)$/.exec(value)
+  return !!match && match[1] !== "then" && match[1] !== "prototype" && !Object.hasOwn(Object.prototype, match[1])
+}
+
+export function readServiceNotice(value: unknown): ServiceNotice {
+  if (!isRecord(value) || !Object.hasOwn(value, "status") || !Object.hasOwn(value, "reason") ||
+      !Object.hasOwn(value, "replacement") || (value.status !== "deprecated" && value.status !== "removed") ||
+      typeof value.reason !== "string" || !value.reason.trim() || !isServiceMethod(value.replacement)) {
+    throw new DPanelError("INVALID_ARGUMENT", "Invalid service notice")
+  }
+  return { status: value.status, reason: value.reason, replacement: value.replacement }
 }
 
 export function isErrorCode(value: unknown): value is ErrorCode {

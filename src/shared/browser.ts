@@ -1,8 +1,8 @@
 import { canDownload } from "./download.js"
-import { DPanelError, downloadMethod, writeTextMethod, type Capability } from "./protocol.js"
+import { DPanelError, downloadMethod, writeTextMethod, type BrowserCapability } from "./protocol.js"
 
-export function browserCapabilityList(): Capability[] {
-  const list: Capability[] = []
+export function browserCapabilityList(): BrowserCapability[] {
+  const list: BrowserCapability[] = []
   if (canDownload()) list.push(downloadMethod)
   if (typeof navigator.clipboard?.writeText === "function") list.push(writeTextMethod)
   return list

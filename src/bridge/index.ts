@@ -1,23 +1,26 @@
 import {
-  DPanelError, checkTimeout, readRuntime, type Capability, type HostRuntime
+  DPanelError, checkTimeout, readRuntime, type BrowserCapability as Capability, type HostRuntime
 } from "../shared/protocol.js"
+import type { PluginService } from "../plugin-service.js"
+import { registerService, type ServiceRegistration } from "./service.js"
 import { mountIframe } from "./adapter/iframe.js"
 import { mountWujie, type Wujie } from "./adapter/wujie.js"
 import { createConnection } from "./connection.js"
 
 export { DPanelError }
-export type { Capability, HostRuntime, Wujie }
+export type { Capability, HostRuntime, PluginService, ServiceRegistration, Wujie }
 
-export type BridgeOption = {
+export type BridgeOption<T = PluginService> = {
   container: HTMLElement
   name: string
   url: string
   runtime: HostRuntime
   allow?: readonly Capability[]
+  service?: ServiceRegistration<T>
   timeoutMs?: number
 } & ({ type: "iframe" } | { type: "wujie"; wujie: Wujie })
 
-export function createBridge(option: BridgeOption) {
+export function createBridge<T = PluginService>(option: BridgeOption<NoInfer<T>>) {
   const { container, name, timeoutMs = 15000 } = option
   checkTimeout(timeoutMs)
   if (!name?.trim() || !option.url?.trim() || !URL.canParse(option.url, document.baseURI)) {
@@ -31,6 +34,7 @@ export function createBridge(option: BridgeOption) {
     throw new DPanelError("UNSUPPORTED", "Missing plugin adapter")
   }
   const allow = new Set<Capability>(Array.isArray(option.allow) ? option.allow : [])
+  const service = registerService(Object.getOwnPropertyDescriptor(option, "service")?.value)
   let runtime = readRuntime(option.runtime)
   let current: ReturnType<typeof start> | undefined
   let closed = false
@@ -38,7 +42,7 @@ export function createBridge(option: BridgeOption) {
   function start() {
     const controller = new AbortController()
     const { signal } = controller
-    const { connect, disconnect } = createConnection(() => runtime, allow)
+    const { connect, disconnect } = createConnection(() => runtime, allow, service)
     let wujie: ReturnType<typeof mountWujie> | undefined
     let cleanup: Promise<void> | undefined
 

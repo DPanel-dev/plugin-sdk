@@ -55,7 +55,7 @@ for (const type of ["iframe", "wujie", "standalone"]) {
     await plugin.getByText(`"environment": "${type}"`, { exact: false }).waitFor()
     const readInfo = async () => JSON.parse(await plugin.locator("#runtime").textContent())
     const info = await readInfo()
-    assert.deepEqual(info.capabilities, ["file.download", "clipboard.writeText"])
+    assert.deepEqual(info.capabilities, ["file.download", "clipboard.writeText", ...(embedded ? ["service.v1.getContainerList"] : [])])
     assert.ok(info.client.language)
     if (embedded) {
       assert.deepEqual(info.host, { version: "demo", locale: "zh-CN", theme: "light" })
@@ -77,6 +77,22 @@ for (const type of ["iframe", "wujie", "standalone"]) {
       await page.click("#destroy")
       await page.getByText("已关闭").waitFor()
       assert.equal(await page.locator("#container > *").count(), 0)
+    }
+  })
+
+  test(`${type}: script Service calls use only the panel's public result`, async t => {
+    const page = await open(t, type === "standalone" ? example.plugin : `${example.panel}?type=${type}`)
+    const plugin = type === "iframe" ? page.frameLocator("#container iframe") : page
+    await plugin.getByText(`"environment": "${type}"`, { exact: false }).waitFor()
+    await plugin.locator("#container-list").click()
+    if (type === "standalone") {
+      await plugin.getByText("当前环境未提供容器查询。").waitFor()
+      assert.equal(await page.evaluate(() => window.dpanel.service.v1.getContainerList().catch(e => e.code)), "UNSUPPORTED")
+    } else {
+      await plugin.locator("#result").filter({ hasText: "nginx:alpine" }).waitFor()
+      assert.deepEqual(JSON.parse(await plugin.locator("#result").textContent()), [
+        { Id: "demo", Names: ["/web"], Image: "nginx:alpine", State: "running", Status: "Up" }
+      ])
     }
   })
 
@@ -223,6 +239,8 @@ for (const type of ["iframe", "wujie"]) {
     const files = []
     page.on("download", file => files.push(file))
     await plugin.getByText('"capabilities": []', { exact: false }).waitFor()
+    await plugin.locator("#container-list").click()
+    await plugin.getByText("当前环境未提供容器查询。").waitFor()
     await plugin.locator("#copy").click()
     await plugin.getByText("DENIED:", { exact: false }).waitFor()
     await plugin.locator("#result").evaluate(node => { node.textContent = "" })
@@ -311,7 +329,7 @@ test("Bridge: copy-only grant validates raw requests and isolates pending writes
   assert.equal(report.invalid, "INVALID_ARGUMENT")
   assert.equal(report.deny, "DENIED")
   assert.equal(report.text, "  测试\n")
-  assert.ok(["CLOSED", "TIMEOUT"].includes(report.outcome))
+  assert.equal(report.outcome, "CLOSED")
   assert.deepEqual(report.info.result.capabilities, ["clipboard.writeText"])
 })
 
@@ -376,7 +394,8 @@ test("two iframes of the same origin keep distinct runtimes and permissions afte
       document.body.append(container)
       const bridge = window.panelPackage.createBridge({
         type: "iframe", container, url, name, allow,
-        runtime: { theme: name, locale: "zh", version: "demo" }
+        runtime: { theme: name, locale: "zh", version: "demo" },
+        service: name === "second" ? { v1: { who: async () => name } } : undefined
       })
       return bridge.mount()
     }
@@ -392,6 +411,9 @@ test("two iframes of the same origin keep distinct runtimes and permissions afte
   await first.getByText("DENIED:", { exact: false }).waitFor()
   await second.locator("#info").click()
   await second.getByText('"file.download"', { exact: false }).waitFor()
+  const who = () => window.dpanel.service.v1.who().catch(e => e.code)
+  assert.equal(await first.locator("body").evaluate(who), "UNSUPPORTED")
+  assert.equal(await second.locator("body").evaluate(who), "second")
 })
 
 test("stalled Wujie mount: timeout, retry and close release each instance", async t => {
@@ -487,4 +509,154 @@ test("iframe: a pinned SDK ignores a different parent origin", async t => {
     return pinned.runtime.getInfo().catch(error => error.code)
   })
   assert.equal(outcome, "TIMEOUT")
+})
+
+test("Service: registration is per instance, versioned, and limited to own methods", async t => {
+  const page = await open(t, "about:blank")
+  await page.addScriptTag({ content: bridgeBundle })
+  await page.addScriptTag({ content: sdkBundle })
+  const report = await page.evaluate(async url => {
+    const { createBridge, DPanelError } = window.panelPackage
+    const v1 = Object.assign(Object.create({ inherited: () => "private" }), {
+      lookup: { status: "deprecated", reason: "Use v2", replacement: "service.v2.lookup",
+        handler: async function internalName(value) { return { old: value } } },
+      retired: { status: "removed", reason: "Gone", replacement: "service.v2.lookup" },
+      rejected() { throw new DPanelError("DENIED", "Not allowed") },
+      invalid() { throw new DPanelError("INVALID_ARGUMENT", "Expected text") },
+      failure() { throw new Error("private panel error") },
+      badResult() { return { callback() {} } }
+    })
+    const bridge = createBridge({
+      type: "wujie", container: document.body, name: "service", url,
+      runtime: { version: "demo", locale: "en", theme: "light" },
+      wujie: { async startApp({ props }) { window.$wujie = { props } }, async destroyApp() {} },
+      service: { v1, v2: { lookup: async (a, b) => [a, b] } }
+    })
+    v1.late = () => "not registered"
+    await bridge.mount()
+    const { service, runtime } = window.pluginPackage.default
+    const info = await runtime.getInfo()
+    const support = await Promise.all(["v1.lookup", "v2.lookup", "v1.retired", "v3.lookup", "v2.invalid"]
+      .map(name => runtime.supports(`service.${name}`)))
+    const result = await Promise.all([service.v1.lookup("one"), service.v2.lookup(2, 3)])
+    const errors = []
+    await service.v1.lookup(() => {}).catch(e => errors.push([e.code, e.message]))
+    for (const method of [service.v1.retired, service.v1.rejected, service.v1.invalid, service.v1.failure,
+      service.v1.badResult, service.v1.inherited, service.v1.internalName, service.v1.late, service.v3.lookup, service.v2.invalid]) {
+      await method().catch(e => errors.push([e.code, e.message]))
+    }
+    await bridge.destroy()
+    return { result, support, notice: info.serviceNotice, errors, reserved: [service.then, service.v1.then,
+      service.v1.constructor, service.v1.toString, service.v1.__proto__, service.v1["a.b"]].every(v => v === undefined) }
+  }, example.plugin)
+  assert.deepEqual(report.result, [{ old: "one" }, [2, 3]])
+  assert.deepEqual(report.support, [true, true, false, false, false])
+  assert.deepEqual(report.notice, {
+    "service.v1.lookup": { status: "deprecated", reason: "Use v2", replacement: "service.v2.lookup" },
+    "service.v1.retired": { status: "removed", reason: "Gone", replacement: "service.v2.lookup" }
+  })
+  assert.deepEqual(report.errors.map(([code]) => code), ["INVALID_ARGUMENT", "REMOVED", "DENIED", "INVALID_ARGUMENT", "FAILED", "FAILED",
+    "UNSUPPORTED", "UNSUPPORTED", "UNSUPPORTED", "UNSUPPORTED", "UNSUPPORTED"])
+  assert.match(report.errors[1][1], /Gone.*service\.v2\.lookup/)
+  assert.doesNotMatch(JSON.stringify(report.errors), /private panel error/)
+  assert.ok(report.reserved)
+})
+
+test("Service: raw port cannot traverse objects, invoke unregistered targets or submit malformed arguments", async t => {
+  const page = await open(t, "about:blank")
+  await page.addScriptTag({ content: bridgeBundle })
+  const report = await page.evaluate(async url => {
+    let port, count = 0
+    const option = {
+      type: "wujie", container: document.body, name: "raw", url,
+      runtime: { version: "demo", locale: "en", theme: "light" },
+      wujie: { async startApp({ props }) { port = props.dpanel.port }, async destroyApp() {} }
+    }
+    const { createBridge } = window.panelPackage
+    const service = { v1: { check: () => ++count } }
+    const bridge = createBridge({ ...option, service })
+    const invalid = []
+    for (const service of [{ v1: { constructor() {} } }, { v1: { get secret() { throw Error("getter") } } },
+      { v1: { check: "https://example.org" } }, { v1: { check: Object.create({ handler() {} }) } }, { latest: {} }]) {
+      try { createBridge({ ...option, service }) } catch (error) { invalid.push(error.code) }
+    }
+    await bridge.mount()
+    const call = (method, params) => new Promise(resolve => {
+      port.onmessage = ({ data }) => resolve(data.error?.code ?? data.result)
+      port.postMessage({ version: 1, id: 1, method, params })
+    })
+    const errors = []
+    for (const method of ["service.v1.constructor", "service.v1.__proto__", "service.v1.check.call",
+      "service.v1.toString", "service.v2.check", "https://example.org", "service.check"]) {
+      errors.push(await call(method, []))
+    }
+    errors.push(await call("service.v1.check", { url }))
+    const result = await call("service.v1.check", [])
+    await bridge.destroy()
+    return { errors, invalid, result }
+  }, example.plugin)
+  assert.deepEqual(report.invalid, Array(5).fill("INVALID_ARGUMENT"))
+  assert.deepEqual(report.errors, [...Array(7).fill("UNSUPPORTED"), "INVALID_ARGUMENT"])
+  assert.equal(report.result, 1)
+})
+
+test("Service: independent request timeout, late replies, close and legacy Bridge response", async t => {
+  const page = await open(t, "about:blank")
+  await page.addScriptTag({ content: sdkBundle })
+  const report = await page.evaluate(async () => {
+    const { createSDK } = window.pluginPackage
+    const { port1, port2 } = new MessageChannel()
+    window.$wujie = { props: { dpanel: { version: 1, port: port2 } } }
+    const sdk = createSDK({ timeoutMs: 1000, serviceTimeoutMs: 100 })
+    let late
+    port1.onmessage = ({ data: { id, method } }) => {
+      if (method === "service.v1.stall") { late = id; return }
+      if (method === "runtime.getInfo") {
+        port1.postMessage({ id: late, result: "late" })
+        setTimeout(() => port1.postMessage({ id, result: { capabilities: [],
+          host: { version: "legacy", locale: "en", theme: "light" } } }), 150)
+      } else if (method === "service.v1.close") port1.postMessage({ type: "close" })
+      else port1.postMessage({ id, error: { code: "UNSUPPORTED", message: "Unknown method" } })
+    }
+    const result = []
+    try { createSDK({ serviceTimeoutMs: 0 }) } catch (e) { result.push(e.code) }
+    result.push(await sdk.service.v1.stall().catch(e => e.code))
+    result.push(await sdk.runtime.supports("service.v1.stall"))
+    result.push(await sdk.service.v1.unknown().catch(e => e.code))
+    result.push(await sdk.service.v1.close().catch(e => e.code))
+    port1.close()
+    return result
+  })
+  assert.deepEqual(report, ["INVALID_ARGUMENT", "TIMEOUT", false, "UNSUPPORTED", "CLOSED"])
+})
+
+test("Service: reloading closes pending requests and discards previous window results", async t => {
+  const page = await open(t, "about:blank")
+  await page.addScriptTag({ content: bridgeBundle })
+  await page.addScriptTag({ content: sdkBundle })
+  const report = await page.evaluate(async url => {
+    let start, finish
+    const ready = new Promise(resolve => { start = resolve })
+    const bridge = window.panelPackage.createBridge({
+      type: "wujie", name: "reload", url, container: document.body,
+      runtime: { version: "demo", locale: "en", theme: "light" },
+      wujie: { async startApp({ props }) { window.$wujie = { props } }, async destroyApp() {} },
+      service: { v1: { query: async name => {
+        if (name === "current") return name
+        start()
+        return new Promise(resolve => { finish = resolve })
+      } } }
+    })
+    await bridge.mount()
+    const { createSDK } = window.pluginPackage
+    const old = createSDK({ serviceTimeoutMs: 1000 }).service.v1.query("old").catch(e => e.code)
+    await ready
+    await bridge.reload()
+    const current = createSDK({ serviceTimeoutMs: 1000 }).service.v1.query("current")
+    finish("old")
+    const result = await Promise.all([old, current])
+    await bridge.destroy()
+    return result
+  }, example.plugin)
+  assert.deepEqual(report, ["CLOSED", "current"])
 })

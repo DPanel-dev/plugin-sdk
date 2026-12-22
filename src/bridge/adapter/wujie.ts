@@ -31,8 +31,8 @@ export function mountWujie(wujie: Wujie, container: HTMLElement, name: string, u
   return {
     load,
     async destroy() {
-      // Wujie registers the unique id before loading resources. A stalled load must not block close.
-      port.close()
+      // disconnect() already closed the host end. The SDK must receive the queued close
+      // message before closing its end, just as it does for an iframe.
       try {
         await wujie.destroyApp(id)
       } catch (cause) {

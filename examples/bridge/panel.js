@@ -1,4 +1,4 @@
-import { createBridge } from "@dpanel-dev/plugin-sdk/bridge"
+import { createBridge, DPanelError } from "@dpanel-dev/plugin-sdk/bridge"
 import { startApp, destroyApp } from "wujie"
 
 const query = new URLSearchParams(location.search)
@@ -9,9 +9,25 @@ const url = PLUGIN_URL
 const runtime = { version: "demo", locale: "zh-CN", theme: "light" }
 document.querySelector("#standalone").href = url
 
+// 模拟数据只存在于示例面板。由宿主挑选可公开的字段。
+async function getContainerList(option = {}) {
+  if (!option || typeof option !== "object" || Array.isArray(option) ||
+      (option.image !== undefined && typeof option.image !== "string") ||
+      (option.siteTitle !== undefined && typeof option.siteTitle !== "string")) {
+    throw new DPanelError("INVALID_ARGUMENT", "Expected container filters")
+  }
+  const data = [{ Id: "demo", Names: ["/web"], Image: "nginx:alpine", State: "running", Status: "Up", Labels: {} }]
+  return {
+    list: data.filter(item => (!option.image && !option.siteTitle) || (option.image && item.Image.includes(option.image)) ||
+      (option.siteTitle && item.Names.some(name => name.includes(option.siteTitle))))
+      .map(({ Id, Names, Image, State, Status }) => ({ Id, Names, Image, State, Status }))
+  }
+}
+
 const bridge = createBridge({
   container, name: "certificate-demo", type, url, runtime,
   wujie: { startApp, destroyApp, option: { credentials: "same-origin" } },
+  service: query.has("deny") ? {} : { v1: { getContainerList } },
   allow: query.has("deny") ? [] : ["file.download", "clipboard.writeText"]
 })
 
