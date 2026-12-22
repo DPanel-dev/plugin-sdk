@@ -1,6 +1,6 @@
 {
   "name": "@dpanel-dev/plugin-sdk",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DPanel-dev/plugin-sdk.git"

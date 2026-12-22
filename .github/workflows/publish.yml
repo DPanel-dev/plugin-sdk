@@ -37,7 +37,7 @@ jobs:
       - name: Select public PluginService declaration
         env:
           APP_SHA: ${{ vars.PLUGIN_SERVICE_REF }}
-          APP_TOKEN: ${{ secrets.APP_CONTENTS_TOKEN }}
+          APP_TOKEN: ${{ secrets.MY_GITHUB_TOKEN }}
         run: |
           if [[ -z "$APP_SHA" ]]; then
             echo 'PluginService: SDK default (no app commit configured)' >> "$GITHUB_STEP_SUMMARY"

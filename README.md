@@ -127,7 +127,7 @@ npm pack
 
 GitHub Actions 仓库变量 `PLUGIN_SERVICE_REF` 可选。未设置时使用 SDK 默认声明，面板尚未交付类型也能发布。
 
-面板交付声明后，把 `PLUGIN_SERVICE_REF` 设为 `donknap/dpanel-app` 的完整 40 位提交 SHA。私有仓库另需配置仅有该仓库内容读取权限的 Secret `APP_CONTENTS_TOKEN`。工作流从指定提交下载 `types/plugin-service.d.ts`，确认提交可访问但文件不存在时使用默认声明。提交无效、网络或权限错误、声明不兼容仍会阻止发布。实际采用的来源见工作流摘要。
+面板交付声明后，把 `PLUGIN_SERVICE_REF` 设为 `donknap/dpanel-app` 的完整 40 位提交 SHA。工作流使用组织 Secret `MY_GITHUB_TOKEN` 读取私有仓库，需确保该密钥对 SDK 仓库可用，并有权读取面板仓库内容。工作流从指定提交下载 `types/plugin-service.d.ts`，确认提交可访问但文件不存在时使用默认声明。提交无效、网络或权限错误、声明不兼容仍会阻止发布。实际采用的来源见工作流摘要。
 
 [发布工作流](.github/workflows/publish.yml)在推送 `v*` 标签时自动触发，普通分支推送不发布。先同步更新 `package.json` 和 `package-lock.json` 的版本，提交并推送该提交，再为同一提交打标签。例如首版：
 
