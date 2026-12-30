@@ -1,16 +1,25 @@
 {
   "name": "@dpanel-dev/plugin-sdk",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DPanel-dev/plugin-sdk.git"
   },
   "description": "DPanel plugin runtime, host bridge and plugin SDK",
   "type": "module",
-  "files": ["dist", "docs/*.md"],
+  "files": [
+    "dist",
+    "docs/*.md"
+  ],
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./bridge": { "types": "./dist/bridge/index.d.ts", "import": "./dist/bridge/index.js" },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./bridge": {
+      "types": "./dist/bridge/index.d.ts",
+      "import": "./dist/bridge/index.js"
+    },
     "./dpanel.js": "./dist/dpanel.js"
   },
   "scripts": {
