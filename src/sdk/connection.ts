@@ -1,4 +1,14 @@
-import { DPanelError, channel, isErrorCode, isRecord, isServiceMethod, version, type HostPort, type Request } from "../shared/protocol.js"
+import {
+  DPanelError, channel, isErrorCode, isRecord, isServiceMethod, version,
+  type HostPort, type Request
+} from "../shared/protocol.js"
+
+export type EventHandler = (payload: unknown) => void
+
+type Subscription = {
+  handlerSet: Set<EventHandler>
+  pending?: Promise<void>
+}
 
 type Pending = {
   request: Request
@@ -12,6 +22,7 @@ export class Connection {
   private sequence = 0
   private client?: string
   private readonly pending = new Map<number, Pending>()
+  private readonly subscriptionMap = new Map<string, Subscription>()
 
   constructor(private readonly timeoutMs: number, private readonly hostOrigin?: string) {}
 
@@ -40,6 +51,22 @@ export class Connection {
     port.onmessage = ({ data }) => {
       if (port !== this.port || !isRecord(data)) return
       if (data.type === "close") return this.close()
+      if (data.type === "event") {
+        if (data.version !== version || typeof data.name !== "string" || "id" in data || !("payload" in data)) return
+        const subscription = this.subscriptionMap.get(data.name)
+        // The previous subscription may still have messages in flight after off/on.
+        if (!subscription || subscription.pending) return
+        // A callback may add or remove listeners during dispatch.
+        for (const handler of [...subscription.handlerSet]) {
+          if (!subscription.handlerSet.has(handler)) continue
+          try {
+            handler(data.payload)
+          } catch (cause) {
+            reportError(cause)
+          }
+        }
+        return
+      }
       if (typeof data.id !== "number") return
       const item = this.take(data.id)
       if (!item) return
@@ -76,6 +103,34 @@ export class Connection {
     return item
   }
 
+  async subscribe(name: string, handler: EventHandler, wujie?: HostPort): Promise<void> {
+    const subscription = this.subscriptionMap.get(name)
+    if (subscription) {
+      subscription.handlerSet.add(handler)
+      return subscription.pending
+    }
+    const entry: Subscription = { handlerSet: new Set([handler]) }
+    entry.pending = this.request({ method: "event.on", params: name }, wujie).then(result => {
+      if (result !== undefined) throw new DPanelError("PROTOCOL", "Invalid subscription result")
+    })
+    this.subscriptionMap.set(name, entry)
+    try {
+      await entry.pending
+      entry.pending = undefined
+    } catch (cause) {
+      if (this.subscriptionMap.get(name) === entry) this.subscriptionMap.delete(name)
+      throw cause
+    }
+  }
+
+  async unsubscribe(name: string, handler: EventHandler): Promise<void> {
+    const subscription = this.subscriptionMap.get(name)
+    if (!subscription || !subscription.handlerSet.delete(handler) || subscription.handlerSet.size) return
+    this.subscriptionMap.delete(name)
+    const result = await this.request({ method: "event.off", params: name })
+    if (result !== undefined) throw new DPanelError("PROTOCOL", "Invalid unsubscription result")
+  }
+
   request(request: Request, wujie?: HostPort, timeoutMs = this.timeoutMs): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const id = ++this.sequence
@@ -98,6 +153,7 @@ export class Connection {
   close(reason = new DPanelError("CLOSED", "Connection closed")) {
     window.removeEventListener("message", this.receive)
     this.client = undefined
+    this.subscriptionMap.clear()
     if (this.port) {
       this.port.onmessage = null
       this.port.close()

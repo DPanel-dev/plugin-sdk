@@ -1,11 +1,13 @@
-import { browserCapabilityList, writeClipboardText } from "../shared/browser.js"
+import { browserCapabilityList, openExternal, writeClipboardText } from "../shared/browser.js"
 import { BrowserDownload } from "../shared/download.js"
 import {
-  DPanelError, capabilityList, checkTimeout, downloadMethod, isRecord, isServiceMethod, readClipboardText, readDownload,
-  readRuntime, readServiceNotice, writeTextMethod, type DownloadOption, type DownloadResult, type HostPort, type RuntimeInfo
+  DPanelError, capabilityList, checkEventName, checkTimeout, downloadMethod, isRecord, isServiceMethod, readClipboardText, readDownload,
+  openExternalMethod, readRuntime, readServiceNotice, readUIRequest, readWindowRequest, writeTextMethod,
+  type DownloadOption, type DownloadResult, type HostPort, type MessageOption, type NotificationOption,
+  type RuntimeInfo, type UIRequest, type WindowRequest
 } from "../shared/protocol.js"
 import type { PluginService } from "../plugin-service.js"
-import { Connection } from "./connection.js"
+import { Connection, type EventHandler } from "./connection.js"
 
 export interface SDKOption {
   timeoutMs?: number
@@ -71,7 +73,51 @@ export function createSDK({ timeoutMs = 5000, serviceTimeoutMs = 30000, hostOrig
     }
   }
 
+  async function requestWindow(method: WindowRequest["method"], params?: unknown): Promise<void> {
+    const request = readWindowRequest(method, params)
+    const { environment, bridge } = context()
+    if (environment === "standalone") {
+      if (request.method === openExternalMethod) return openExternal(request.params)
+      throw new DPanelError("UNSUPPORTED", "Window control requires a panel")
+    }
+    const result = await connection.request(request, bridge)
+    if (result !== undefined) throw new DPanelError("PROTOCOL", "Invalid window result")
+  }
+
+  async function requestUI(method: UIRequest["method"], option: MessageOption | NotificationOption): Promise<void> {
+    const request = readUIRequest(method, option)
+    const { environment, bridge } = context()
+    if (environment === "standalone") throw new DPanelError("UNSUPPORTED", "UI requires a panel")
+    const result = await connection.request(request, bridge)
+    if (result !== undefined) throw new DPanelError("PROTOCOL", "Invalid UI result")
+  }
+
   return {
+    event: {
+      async on(name: string, handler: EventHandler): Promise<void> {
+        checkEventName(name)
+        if (typeof handler !== "function") throw new DPanelError("INVALID_ARGUMENT", "Expected an event handler")
+        const { environment, bridge } = context()
+        if (environment === "standalone") throw new DPanelError("UNSUPPORTED", "Events require a panel")
+        return connection.subscribe(name, handler, bridge)
+      },
+      async off(name: string, handler: EventHandler): Promise<void> {
+        checkEventName(name)
+        if (typeof handler !== "function") throw new DPanelError("INVALID_ARGUMENT", "Expected an event handler")
+        return connection.unsubscribe(name, handler)
+      }
+    },
+    ui: {
+      message: (option: MessageOption) => requestUI("ui.message", option),
+      notification: (option: NotificationOption) => requestUI("ui.notification", option)
+    },
+    window: {
+      close: () => requestWindow("window.close"),
+      reload: () => requestWindow("window.reload"),
+      setTitle: (title: string) => requestWindow("window.setTitle", title),
+      setFullscreen: (fullscreen: boolean) => requestWindow("window.setFullscreen", fullscreen),
+      openExternal: (url: string) => requestWindow(openExternalMethod, url)
+    },
     service: new Proxy<PluginService>(Object.create(null), {
       get(_, version) {
         if (typeof version !== "string" || !/^v[1-9]\d*$/.test(version)) return undefined

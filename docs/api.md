@@ -10,12 +10,15 @@
 | `type` | `iframe` 或 `wujie`。后者同时提供 `wujie: { startApp, destroyApp }`，由面板导入自己的 Wujie 实例。 |
 | `wujie.option` | 可选的原生 `RequestInit`，传给 `fetch`。默认 `credentials: "omit"`、`referrerPolicy: "no-referrer"`。`signal` 始终由 Bridge 管理。 |
 | `runtime` | 面板客户端 `version`、`locale`、`theme` 为必填字符串，`serverVersion` 单独可选。只传递这些字段，不传账号、凭据或整份面板设置。 |
-| `allow` | 允许的操作列表。默认 `[]`；`file.download` 授权下载，`clipboard.writeText` 授权覆盖剪贴板文本。仅向可信插件授予所需能力。变更授权需销毁并重建实例。 |
+| `allow` | 允许的操作列表。默认 `[]`；`file.download` 授权下载，`clipboard.writeText` 授权覆盖剪贴板文本，`window.openExternal` 授权打开外链。仅向可信插件授予所需能力。变更授权需销毁并重建实例。 |
+| `window` | 可选的 `WindowRegistration`，按当前插件窗口注册 `close`、`reload`、`setTitle`、`setFullscreen` 回调。注册即授权，不加入 `allow`。 |
+| `ui` | 可选的 `UIRegistration`，分别注册当前窗口的[消息与通知](#消息与通知)回调。注册即授权，不加入 `allow`。 |
 | `service` | 可选，按版本和方法注册当前窗口允许调用的函数。默认不提供 Service，与 `allow` 无关。 |
 | `timeoutMs` | 挂载超时，默认 15000 毫秒。面板和 SDK 的超时均须为 1 至 2147483647 的整数。 |
 
 - `await bridge.mount()`：同一实例重复调用共享加载结果。iframe 以 `load`、Wujie 以 `startApp` 完成为界，不保证插件业务已就绪、页面 HTTP 成功或 SDK 已连接。
 - `bridge.updateRuntime({ locale, theme })`：部分更新。插件下次读取时获取新值，不主动推送。
+- `bridge.emit(name, payload?)`：向当前窗口发送[面板事件](#面板事件)，不改变运行环境。
 - `await bridge.reload()`：释放当前连接和挂载内容，重新加载，保留最新环境。旧端口不能作用到新实例。
 - `await bridge.destroy()`：取消加载、释放端口、监听、下载临时 URL 和挂载内容。可以重复关闭，不能重新挂载已销毁的实例。
 
@@ -54,7 +57,7 @@ const canCopy = await dpanel.runtime.supports("clipboard.writeText")
 | `environment` | `iframe`、`wujie` 或 `standalone` |
 | `client.language` | 当前浏览器语言，不等同于面板的 `host.locale` |
 | `host` | 面板提供的 `runtime`，独立访问时不存在 |
-| `capabilities` | 当前可用的下载、复制及完整 Service 方法名，如 `service.v1.getContainerList` |
+| `capabilities` | 当前可用的下载、复制、事件订阅、窗口操作、消息与通知及完整 Service 方法名，如 `event.on`、`window.setTitle`、`ui.message`、`service.v1.getContainerList` |
 | `serviceNotice` | 可选，按完整 Service 方法名记录废弃或移除信息：`{ status, reason, replacement }` |
 
 `runtime.supports(method)` 每次读取当前能力，未知或未授权的操作返回 `false`。宿主通信失败会抛错，而不是返回 `false`。即使查询通过，实际执行仍由 Bridge 检查授权。
@@ -68,6 +71,84 @@ const canCopy = await dpanel.runtime.supports("clipboard.writeText")
 在用户点击事件中直接调用。执行页面需要支持 `navigator.clipboard.writeText` 的安全上下文（例如 HTTPS）。`runtime.supports` 不会预先申请浏览器权限；即使返回 `true`，浏览器仍可能因焦点、用户激活或权限策略拒绝写入。仅当浏览器确认写入后，`Promise<void>` 才成功完成。
 
 协议版本仍为 `1`。0.1.0 的 Bridge 不声明复制能力，直接请求会返回 `UNSUPPORTED`。旧 SDK 仍可使用新版 Bridge 的下载能力。
+
+## 面板事件
+
+事件从面板单向发送给一个插件窗口。面板决定事件名、数据、时机和接收窗口，SDK 不定义业务事件。订阅不等于获得数据权限；面板发送前须确认当前用户和插件有权接收这些字段，不发送凭据或整份内部配置。
+
+| 接口 | 约定 |
+| --- | --- |
+| `bridge.emit(name, payload?): boolean` | 当前连接已订阅该名称且消息已提交给端口时返回 `true`，不表示回调执行成功。没有连接或没有该订阅时返回 `false`，不缓存、不补发。Bridge 销毁后抛出 `CLOSED`。 |
+| `await dpanel.event.on(name, handler)` | 首次订阅会建立或复用连接。返回 `Promise<void>`，成功后可接收该事件。同一事件可有多个回调，重复注册同一函数只调用一次。 |
+| `await dpanel.event.off(name, handler)` | 立即移除指定回调，最后一个回调移除时通知宿主取消订阅。返回 `Promise<void>`；重复取消无副作用。 |
+
+事件名区分大小写，须为非空字符串，不能带首尾空白或控制字符。`payload` 需要支持结构化克隆，不传时回调收到 `undefined`。名称、回调或待发送数据不合法时抛出 `INVALID_ARGUMENT`。插件入口导出 `EventHandler`，参数类型为 `unknown`，按约定检查数据后再使用。
+
+例如，面板先调用 `bridge.updateRuntime({ theme: "dark" })` 更新状态，再调用 `bridge.emit("runtime.change", { theme: "dark" })` 通知插件。插件先订阅再用 `runtime.getInfo()` 读取当前状态，不依赖历史事件。事件不跨窗口转发，页面重载、连接关闭或窗口销毁后需重新订阅。
+
+协议版本仍为 `1`。`event.on` 和 `event.off` 的请求参数为事件名；推送消息为 `{ type: "event", version: 1, name, payload }`，不带请求 `id`，无需回复。`runtime.supports("event.on")` 只表示支持订阅机制，不保证面板会发送某个业务事件。独立访问和旧版 Bridge 不支持订阅，调用 `on` 会得到 `UNSUPPORTED`。旧 SDK 没有 `event` 入口。
+
+## 窗口操作
+
+面板把当前窗口的操作回调交给 Bridge，插件不能指定其他窗口。以下示例中的 `dialog` 代表宿主已有的窗口控制器，标题按纯文本展示。回调可以返回 `void` 或 `Promise<void>`；宿主拒绝操作时抛出 `DPanelError("DENIED", ...)`。只注册允许该插件使用的方法，修改授权需销毁并重建 Bridge。
+
+```ts
+const bridge = createBridge({
+  ...option,
+  window: {
+    close: () => dialog.close(),
+    reload: () => dialog.reload(),
+    setTitle: title => dialog.setTitle(title),
+    setFullscreen: fullscreen => dialog.setFullscreen(fullscreen)
+  },
+  allow: ["file.download", "clipboard.writeText", "window.openExternal"]
+})
+```
+
+插件侧以下方法均返回 `Promise<void>`。用 `runtime.supports("window.方法名")` 检测。协议版本仍为 `1`，旧 Bridge 不声明窗口能力；旧 SDK 没有 `window` 入口。未注册的窗口回调返回 `UNSUPPORTED`。独立访问只支持 `openExternal`，不会关闭或刷新用户的浏览器页面。
+
+| 方法 | 参数与效果 |
+| --- | --- |
+| `dpanel.window.close()` | 请求关闭当前插件窗口。 |
+| `dpanel.window.reload()` | 请求刷新当前插件，不刷新面板。 |
+| `dpanel.window.setTitle(title)` | 设置窗口标题，传入非空白、不含控制字符的字符串。 |
+| `dpanel.window.setFullscreen(fullscreen)` | `true` 进入面板内全屏，`false` 退出。不是浏览器全屏。 |
+| `dpanel.window.openExternal(url)` | 传入无用户名和密码的绝对 HTTP(S) 地址，在新标签页或窗口中发起导航。 |
+
+关闭和刷新成功表示宿主已接受请求，不代表新页面已就绪。回调同步触发 Bridge 销毁或重载时，Bridge 在断开前先应答该请求，其他待处理请求收到 `CLOSED`。页面卸载后插件代码可能不再执行；如需保存数据，应在请求关闭或刷新前完成。异步回调等待期间连接断开也可能收到 `CLOSED`。
+
+打开外链应在用户点击时直接调用。内嵌时由 Bridge 执行，未授权不会回退到插件本地打开。独立访问由当前页面执行。缺少用户激活、未授权或弹窗被拦截时返回 `DENIED`。新页面与原窗口断开 `opener` 关系且不发送来源地址。成功只表示已发起导航，不保证目标页面加载成功。`allow` 只控制 SDK 调用，不限制插件已有的原生链接或 `window.open()`。
+
+## 消息与通知
+
+插件调用 `dpanel.ui.message(option: MessageOption)` 显示简短消息，调用 `dpanel.ui.notification(option: NotificationOption)` 显示带标题的通知。两者都返回 `Promise<void>`，成功表示面板已处理展示请求，不代表用户已读或提示已关闭。
+
+| 字段 | 约定 |
+| --- | --- |
+| `content` | 必填，非空白的纯文本正文。 |
+| `title` | 通知必填，非空白的纯文本标题。消息不接受此字段。 |
+| `type` | 可选，`info`（默认）、`success`、`warning` 或 `error`。 |
+| `duration` | 可选，显示时长，单位为**秒**。省略时使用面板默认值，`0` 表示不自动关闭。允许小数，范围为 `0` 至 `2147483.647`。 |
+
+SDK 和 Bridge 都会校验参数，字段不合法或多传字段返回 `INVALID_ARGUMENT`。用 `runtime.supports("ui.message")` 和 `runtime.supports("ui.notification")` 分别检测。独立访问、旧版 Bridge 或面板未注册对应回调时，调用返回 `UNSUPPORTED`，不回退到浏览器通知。协议版本仍为 `1`，旧 SDK 没有 `ui` 入口。
+
+面板按窗口注册回调，以下以面板已有的 Ant Design `app` 实例为例。`pluginName` 来自面板确认的插件身份，标题和正文按纯文本展示，不解析为 HTML。
+
+```ts
+const bridge = createBridge({
+  ...option,
+  ui: {
+    message({ type, content, duration }) {
+      app.message.open({ type, content: `${pluginName}：${content}`, duration })
+    },
+    notification({ type, title, content, duration }) {
+      app.notification[type]({ message: `${pluginName}：${title}`, description: content, duration })
+    }
+  }
+})
+```
+
+回调收到的 `UIMessage` 和 `UINotification` 已补齐默认 `type`。Bridge 等待回调返回 `void` 或完成 `Promise<void>`；提交展示后即可返回，不要返回等待提示关闭的对象。SDK 的请求超时由 `timeoutMs` 控制（默认 5000 毫秒），与 `duration` 无关。面板拒绝时可抛出 `new DPanelError("DENIED", "不允许显示提示")`，普通异常统一返回 `FAILED`。
 
 ## Service
 
@@ -139,13 +220,13 @@ await bridge.mount()
 | --- | --- |
 | `INVALID_ARGUMENT` | 配置或调用参数不合法 |
 | `UNSUPPORTED` | 方法、浏览器能力或适配器不可用，例如 Wujie 未注入 Bridge |
-| `DENIED` | 宿主在执行时拒绝操作，或浏览器拒绝写入剪贴板 |
+| `DENIED` | 宿主拒绝操作，或浏览器拒绝写入剪贴板、打开新窗口 |
 | `REMOVED` | 接口已移除，原因与替代方法见 `serviceNotice` |
 | `TIMEOUT` | 加载或请求超时，包括没有响应的 iframe 宿主 |
 | `CLOSED` | 窗口或连接关闭 |
 | `PROTOCOL` | 协议版本不兼容或响应结构异常 |
-| `FAILED` | 加载、通信、清理、Service 执行、发起下载或写入剪贴板失败 |
+| `FAILED` | 加载、通信、清理、窗口操作、显示消息或通知、Service 执行、发起下载或写入剪贴板失败 |
 
 ## 兼容范围
 
-面向现代浏览器（ES2022、`URL.canParse`、`MessageChannel`、`AbortController`、Blob URL）。包入口为 ESM，普通脚本为单文件 IIFE，无插件端运行依赖。隔离测试使用 Chrome 和 Wujie 2.1.1，未验证其他浏览器或真实面板 Service 接入。本阶段不提供文件选择、身份认证或事件订阅；运行环境信息不能用作后端身份凭证。
+面向现代浏览器（ES2022、`URL.canParse`、`MessageChannel`、`AbortController`、Blob URL）。包入口为 ESM，普通脚本为单文件 IIFE，无插件端运行依赖。隔离测试使用 Chrome 和 Wujie 2.1.1，未验证其他浏览器或真实面板接入。本阶段不提供文件选择或身份认证；运行环境信息不能用作后端身份凭证。

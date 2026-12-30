@@ -1,5 +1,6 @@
 import {
-  DPanelError, checkTimeout, readRuntime, type BrowserCapability as Capability, type HostRuntime
+  DPanelError, checkEventName, checkTimeout, isRecord, readRuntime, uiActionList, windowActionList,
+  type BrowserCapability as Capability, type HostRuntime, type UIMessage, type UINotification, type UIType
 } from "../shared/protocol.js"
 import type { PluginService } from "../plugin-service.js"
 import { registerService, type ServiceRegistration } from "./service.js"
@@ -8,7 +9,19 @@ import { mountWujie, type Wujie } from "./adapter/wujie.js"
 import { createConnection } from "./connection.js"
 
 export { DPanelError }
-export type { Capability, HostRuntime, PluginService, ServiceRegistration, Wujie }
+export type { Capability, HostRuntime, PluginService, ServiceRegistration, UIMessage, UINotification, UIType, Wujie }
+
+export interface WindowRegistration {
+  close?: () => void | Promise<void>
+  reload?: () => void | Promise<void>
+  setTitle?: (title: string) => void | Promise<void>
+  setFullscreen?: (fullscreen: boolean) => void | Promise<void>
+}
+
+export interface UIRegistration {
+  message?: (option: UIMessage) => void | Promise<void>
+  notification?: (option: UINotification) => void | Promise<void>
+}
 
 export type BridgeOption<T = PluginService> = {
   container: HTMLElement
@@ -16,9 +29,25 @@ export type BridgeOption<T = PluginService> = {
   url: string
   runtime: HostRuntime
   allow?: readonly Capability[]
+  window?: WindowRegistration
+  ui?: UIRegistration
   service?: ServiceRegistration<T>
   timeoutMs?: number
 } & ({ type: "iframe" } | { type: "wujie"; wujie: Wujie })
+
+function registerAction<T>(option: object, group: "window" | "ui", actionList: readonly (keyof T & string)[]): T {
+  const handlerMap: T = Object.create(null)
+  const registration = Object.getOwnPropertyDescriptor(option, group)?.value
+  if (registration === undefined) return handlerMap
+  if (!isRecord(registration)) throw new DPanelError("INVALID_ARGUMENT", `Invalid ${group} registration`)
+  for (const action of actionList) {
+    const handler = Object.getOwnPropertyDescriptor(registration, action)?.value
+    if (handler === undefined) continue
+    if (typeof handler !== "function") throw new DPanelError("INVALID_ARGUMENT", `Invalid ${group}.${action} handler`)
+    handlerMap[action] = handler
+  }
+  return handlerMap
+}
 
 export function createBridge<T = PluginService>(option: BridgeOption<NoInfer<T>>) {
   const { container, name, timeoutMs = 15000 } = option
@@ -34,6 +63,8 @@ export function createBridge<T = PluginService>(option: BridgeOption<NoInfer<T>>
     throw new DPanelError("UNSUPPORTED", "Missing plugin adapter")
   }
   const allow = new Set<Capability>(Array.isArray(option.allow) ? option.allow : [])
+  const windowHandler = registerAction<WindowRegistration>(option, "window", windowActionList)
+  const uiHandler = registerAction<UIRegistration>(option, "ui", uiActionList)
   const service = registerService(Object.getOwnPropertyDescriptor(option, "service")?.value)
   let runtime = readRuntime(option.runtime)
   let current: ReturnType<typeof start> | undefined
@@ -42,7 +73,7 @@ export function createBridge<T = PluginService>(option: BridgeOption<NoInfer<T>>
   function start() {
     const controller = new AbortController()
     const { signal } = controller
-    const { connect, disconnect } = createConnection(() => runtime, allow, service)
+    const { connect, disconnect, emit } = createConnection(() => runtime, allow, service, windowHandler, uiHandler)
     let wujie: ReturnType<typeof mountWujie> | undefined
     let cleanup: Promise<void> | undefined
 
@@ -74,7 +105,7 @@ export function createBridge<T = PluginService>(option: BridgeOption<NoInfer<T>>
       if (cause instanceof DPanelError) throw cause
       throw new DPanelError("FAILED", "Plugin load failed", { cause })
     }).finally(() => clearTimeout(timer))
-    return { load, stop }
+    return { load, stop, emit }
   }
 
   function mount(): Promise<void> {
@@ -95,6 +126,11 @@ export function createBridge<T = PluginService>(option: BridgeOption<NoInfer<T>>
 
   return {
     mount,
+    emit(name: string, payload?: unknown): boolean {
+      if (closed) throw new DPanelError("CLOSED", "Bridge destroyed")
+      checkEventName(name)
+      return current?.emit(name, payload) ?? false
+    },
     updateRuntime(patch: Partial<HostRuntime>) {
       if (closed) throw new DPanelError("CLOSED", "Bridge destroyed")
       runtime = readRuntime({ ...runtime, ...patch })

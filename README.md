@@ -1,8 +1,8 @@
 # DPanel Plugin SDK
 
-DPanel 插件通过同一套接口在 iframe 和 Wujie 中调用面板 Service、读取运行环境、下载文件和复制文本。插件端不依赖 React、Vue 或 Wujie。
+DPanel 插件通过同一套接口在 iframe 和 Wujie 中调用面板 Service、订阅面板事件、控制插件窗口、显示面板消息和通知、读取运行环境、下载文件和复制文本。插件端不依赖 React、Vue 或 Wujie。
 
-独立打开插件页面时，下载和复制使用浏览器能力，**不能调用面板 Service**。
+独立打开插件页面时，下载、复制和打开外链使用浏览器能力，不能订阅面板事件、控制面板窗口、显示面板提示或调用面板 Service。
 
 ```sh
 npm install @dpanel-dev/plugin-sdk
@@ -45,13 +45,74 @@ npm ci
 npm run example
 ```
 
-打开终端输出的模拟面板地址，切换 iframe / Wujie，或选择独立访问。点「查询 nginx 容器」调用模拟面板；独立访问或面板 URL 带 `?deny` 时不提供查询。切换主题后点「读取环境」查看变化。点「复制 PEM」会覆盖剪贴板中的内容。`?deny` 也会拒绝下载和复制。示例只在本机回环地址监听，按 Ctrl+C 停止。
+打开终端输出的模拟面板地址，切换 iframe / Wujie，或选择独立访问。点「查询 nginx 容器」调用模拟面板；独立访问或面板 URL 带 `?deny` 时不提供查询。点「切换主题」，内嵌插件收到事件后自动更新环境信息。点「复制 PEM」会覆盖剪贴板中的内容。`?deny` 也会拒绝下载和复制。示例只在本机回环地址监听，按 Ctrl+C 停止。
 
 示例提供同一张隔离测试证书的 DER 和 PEM 两种下载格式。**请勿安装或信任该证书。** 点击后只提示已发起下载，不代表浏览器已保存文件。
 
+## 面板事件
+
+面板为每个插件窗口单独发送事件。事件名和数据由面板与插件约定，`runtime.change` 是示例，不是 SDK 自动发送的事件。
+
+```ts
+// 面板：先更新可查询的状态，再通知当前窗口。
+bridge.updateRuntime({ theme: "dark" })
+bridge.emit("runtime.change", { theme: "dark" })
+```
+
+```ts
+// 插件：先订阅，再读取初始状态，避免错过初始化期间的变化。
+const onChange = (payload: unknown) => console.log("环境变化", payload)
+if (await dpanel.runtime.supports("event.on")) {
+  await dpanel.event.on("runtime.change", onChange)
+}
+const info = await dpanel.runtime.getInfo()
+
+// 组件卸载时传入原来的回调。
+await dpanel.event.off("runtime.change", onChange)
+```
+
+未订阅时不缓存事件。刷新或关闭插件窗口后，原连接的订阅自动释放。详见[事件接口](docs/api.md#面板事件)。
+
+## 插件窗口
+
+模拟面板中可以从插件修改窗口标题、切换全屏、刷新和关闭当前插件。「新窗口打开示例」会在新标签页或窗口中独立打开本地示例。面板地址带 `?deny` 时不提供窗口控制，也不授权打开外链。
+
+```ts
+if (await dpanel.runtime.supports("window.setTitle")) {
+  await dpanel.window.setTitle("站点管理")
+}
+
+// 在用户点击时直接调用，不要先等待网络请求。
+button.onclick = async () => {
+  try {
+    await dpanel.window.openExternal("https://example.com/")
+  } catch (error) {
+    console.error("无法打开站点", error)
+  }
+}
+```
+
+面板通过 `createBridge` 的 `window` 选项逐项注册窗口操作，打开外链则需在 `allow` 中加入 `window.openExternal`。详见[窗口接口和授权](docs/api.md#窗口操作)。
+
+## 消息与通知
+
+用 `message` 简短反馈操作结果，用 `notification` 展示带标题的详细通知。面板可以只提供其中一种，插件应分别检测：
+
+```ts
+if (await dpanel.runtime.supports("ui.message")) {
+  await dpanel.ui.message({ type: "success", content: "配置已保存" })
+}
+
+if (await dpanel.runtime.supports("ui.notification")) {
+  await dpanel.ui.notification({ title: "备份完成", content: "可在备份列表中下载文件。", duration: 5 })
+}
+```
+
+在模拟面板中点击「面板消息」或「面板通知」即可体验。面板地址带 `?deny` 时不提供这两项能力。详见[参数与面板接入](docs/api.md#消息与通知)。
+
 ## 面板接入：注册 Service
 
-面板为每个插件窗口创建一个 Bridge。**Service 注册即授权**，只注册当前插件和用户可以调用的方法。`allow` 单独控制下载和复制，默认均关闭。
+面板为每个插件窗口创建一个 Bridge。**Service 注册即授权**，只注册当前插件和用户可以调用的方法。`allow` 单独控制下载、复制和打开外链，默认均关闭。
 
 面板可以直接使用自己的 `PluginService` 类型检查注册方法，无需等待 SDK 发布相同的业务声明。以下示例假设面板从 `./plugin-service` 导出类型和公开函数：
 
